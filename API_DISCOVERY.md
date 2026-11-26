@@ -1,45 +1,49 @@
-## Selected API
-- Endpoint: https://api.apify.com/v2/store
+## Selected APIs
+
+### 1. Store listings
+- Endpoint: `https://api.apify.com/v2/store`
 - Method: GET
-- Auth: None required for public store listings
-- Pagination: offset + limit query parameters
-- Filters: username, search, category
-- Fields available: title, name, username, stats, description, categories, pictureUrl, notice, bookmarkCount, actorReviewRating, actorReviewCount, badge, isWhiteListedForAgenticPayments, userPictureUrl, userFullName, currentPricingInfo, id, url
-- Fields currently missing in previous actor: stats block, pricing block, bookmark/review metrics, user-level metadata, notices, badges
-- Field count: 18+ top-level fields (vs previous actor output of 8 fields)
+- Auth: none for public listings
+- Pagination: `offset` + `limit`
+- Filters: `username`, `search`, `category`, `pricingModel`
+- Verified live: 2026-11-26
+- Fields returned: `id`, `title`, `name`, `username`, `description`, `pictureUrl`, `userPictureUrl`, `userFullName`, `notice`, `categories`, `readmeSummary`, `isVerified`, `currentPricingInfo`, `stats`, `url`
+- `stats` on this endpoint only has `totalUsers`, `totalRuns`, `totalUsers7Days`, `totalUsers30Days`, `totalUsers90Days`, `actorReviewRating`, `actorReviewCount`.
+- `sortBy` is deprecated and ignored. Sorting is done client-side, except the default relevance order that the Store already returns.
 
-## Candidate Ranking
-- Candidate A: https://api.apify.com/v2/store
-  - Returns JSON directly: +30
-  - More than 15 unique fields: +25
-  - No auth required: +20
-  - Pagination support: +15
-  - Matches and extends previous output: +10
-  - Total: 100
+### 2. Actor detail (run statistics)
+- Endpoint: `https://api.apify.com/v2/acts/{actorId}` (`actorId` is the Store item `id`, or `username~name`)
+- Method: GET
+- Auth: none for public Actors; 401/404 for private or unknown Actors
+- Verified live: 2026-11-26
+- Adds the full `stats` block: `totalBuilds`, `totalRuns`, `totalUsers`, `totalUsers7Days`, `totalUsers30Days`, `totalUsers90Days`, `totalMetamorphs`, `lastRunStartedAt`, `actorReviewCount`, `actorReviewRating`, `bookmarkCount`, `publicActorRunStats30Days`.
+- `publicActorRunStats30Days` contains `ABORTED`, `FAILED`, `SUCCEEDED`, `TIMED-OUT`, `TOTAL`.
+- Per the API schema, these run counts cover the last 30 days, only for public Actors, and exclude runs started by the Actor owner.
 
-- Candidate B: https://api.apify.com/v2/acts
-  - Returns JSON directly: +30
-  - More than 15 unique fields: +25
-  - No auth required: +0 (requires auth)
-  - Pagination support: +15
-  - Matches and extends previous output: +10
-  - Total: 80 but rejected due to 401 in unauthenticated runtime
+## Flow
 
-- Candidate C: HTML profile parsing from https://apify.com/shahidirfan
-  - Returns JSON directly: +0
-  - More than 15 unique fields: +0
-  - No auth required: +20
-  - Pagination support: +0
-  - Matches and extends previous output: +5
-  - Total: 25
+1. Build the Store URL from the selected filters.
+2. `GET /v2/store` page (limit 50).
+3. Map Store items to dataset fields.
+4. Apply pricing and developer filters client-side.
+5. `GET /v2/acts/{id}` for each surviving item (concurrency 5) and merge its `stats` block.
+6. Sort the collected items, slice to `results_wanted`, and push in batches of 50.
 
-## Rejected Candidates and Reasons
-- /v2/acts endpoints rejected: return 401 without token and cannot be production-safe for public users.
-- HTML parsing approach rejected: less stable and provides fewer consistent fields than store JSON.
-- URLScan workflow could not submit new scans from this environment due to API key requirement; fallback discovery was completed with direct endpoint probing and response validation.
+Single points of failure:
+- Store page request: fails the run on network error or invalid JSON (intentional, nothing to save).
+- Empty Store page: retried up to 3 times with backoff when `offset` is still below the reported total, then the run stops.
+- Actor detail request: isolated per item. A page logs one warning with the failure count and continues with the Store-only stats.
 
 ## Runtime Notes
 - Works with direct got-scraping HTTP requests.
-- Required headers: Accept: application/json, User-Agent, Accept-Language.
-- Cookies/tokens are not required for selected endpoint.
-- Actor remains fully HTTP based; Playwright fallback is not required for this target.
+- Headers: `Accept: application/json`, `Accept-Language`, `User-Agent`.
+- Cookies and tokens are not required for either endpoint.
+- The number of detail requests equals the number of collected items, so large `results_wanted` / `max_pages` runs make more requests.
+- Keyword search returns at most one page of 100 ranked results; `offset` does not paginate search results.
+- Category IDs are case-insensitive; legacy keys such as `SOCIAL_MEDIA` are accepted.
+
+## Failure Log
+- 2026-11-26: Store items were missing 30-day run outcomes (`FAILED`, `ABORTED`, `SUCCEEDED`, `TIMED-OUT`, `TOTAL`). The Store list endpoint does not expose them. Fixed by merging `stats` from `GET /v2/acts/{id}`; `bookmarkCount`, `actorReviewCount`, and `actorReviewRating` now also populate from the same response.
+- 2026-11-26: `sortBy` is documented as deprecated and ignored by `/v2/store`. Popular and recently updated sorting now use the enriched `stats` fields.
+- 2026-11-26: A 600-item cloud run collected only 100 items because `/v2/store` returned an empty page at `offset=100` while reporting `total=507`. The same offset returned items when retried. Empty pages below the reported total are now retried up to 3 times with backoff.
+- 2026-11-26: `publicActorRunStats30Days` is omitted for Actors with zero public runs in the window (for example a new Actor with `totalRuns: 0`). Those rows now receive `0` for each 30-day counter so every dataset item has the columns.

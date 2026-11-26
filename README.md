@@ -2,7 +2,7 @@
 
 Apify Store Scraper collects structured actor listings from the Apify Store. Use a profile URL, keyword, category, pricing model, or developer filter to build datasets for marketplace research, competitor monitoring, actor discovery, and portfolio analysis.
 
-Each dataset item can include the actor name, owner, listing URL, description, categories, pricing information, bookmarks, ratings, reviews, usage statistics, and the filters used for the run. Results can be collected from multiple pages and exported through Apify in JSON, CSV, Excel, or XML format.
+Each dataset item can include the actor name, owner, listing URL, description, categories, pricing information, bookmarks, ratings, reviews, usage statistics, 30-day run outcomes (succeeded, failed, aborted, timed out), and the filters used for the run. Results can be collected from multiple pages and exported through Apify in JSON, CSV, Excel, or XML format.
 
 ## Why use Apify Store Scraper?
 
@@ -26,7 +26,12 @@ Each dataset item can include the actor name, owner, listing URL, description, c
 | `bookmarkCount` | Number | Number of bookmarks when available. |
 | `actorReviewRating` | Number | Average review rating, rounded to two decimal places. |
 | `actorReviewCount` | Number | Number of reviews when available. |
-| `stats` | Object | Listing statistics when provided by the Store. |
+| `runsLast30DaysSucceeded` | Number | Runs that succeeded in the last 30 days. |
+| `runsLast30DaysFailed` | Number | Runs that failed in the last 30 days. |
+| `runsLast30DaysAborted` | Number | Runs that were aborted in the last 30 days. |
+| `runsLast30DaysTimedOut` | Number | Runs that timed out in the last 30 days. |
+| `runsLast30DaysTotal` | Number | Total runs in the last 30 days. |
+| `stats` | Object | Full actor statistics, including 30-day run counts and usage totals. |
 | `currentPricingInfo` | Object | Pricing and plan metadata when available. |
 | `query` | Object | Effective filters used for the run. |
 | `fetchedAt` | String | ISO timestamp when the item was collected. |
@@ -115,9 +120,14 @@ Collect recently updated job-related listings and limit the dataset to 50 record
     "DEVELOPER_TOOLS",
     "AUTOMATION"
   ],
-  "bookmarkCount": 6,
-  "actorReviewRating": 4.72,
-  "actorReviewCount": 7,
+  "bookmarkCount": 14,
+  "actorReviewRating": 4.85,
+  "actorReviewCount": 11,
+  "runsLast30DaysSucceeded": 9340,
+  "runsLast30DaysFailed": 0,
+  "runsLast30DaysAborted": 5,
+  "runsLast30DaysTimedOut": 0,
+  "runsLast30DaysTotal": 9345,
   "query": {
     "username": "shahidirfan",
     "category": "JOBS"
@@ -134,6 +144,7 @@ Collect recently updated job-related listings and limit the dataset to 50 record
 - Use `Newest` or `Recently updated` when monitoring changes over time.
 - Increase `max_pages` when the selected filters match more listings than the first page contains.
 - Expect some fields to be empty when an actor listing does not publish that information.
+- 30-day run counts are collected for each saved actor with one extra request per actor. They cover public Actors only and exclude runs started by the owner.
 
 ## Integrations and Export Formats
 
@@ -158,6 +169,10 @@ Yes. Provide a `keyword`, `category`, pricing model, or developer filter to sear
 ### How are results sorted?
 
 Results can be returned by relevance, newest listings, popularity based on bookmarks, or recent activity when the selected sort option is available.
+
+### What do the 30-day run statistics mean?
+
+`runsLast30DaysSucceeded`, `runsLast30DaysFailed`, `runsLast30DaysAborted`, `runsLast30DaysTimedOut`, and `runsLast30DaysTotal` come from the public actor statistics for the last 30 days. They cover public Actors only and exclude runs started by the Actor owner. Actors with no public runs in that window show `0`.
 
 ### What happens when a field is missing?
 

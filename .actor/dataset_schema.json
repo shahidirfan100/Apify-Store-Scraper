@@ -10,6 +10,11 @@
     "bookmarkCount": "Bookmarks",
     "actorReviewRating": "Rating",
     "actorReviewCount": "Reviews",
+    "runsLast30DaysSucceeded": "Runs succeeded (30d)",
+    "runsLast30DaysFailed": "Runs failed (30d)",
+    "runsLast30DaysAborted": "Runs aborted (30d)",
+    "runsLast30DaysTimedOut": "Runs timed out (30d)",
+    "runsLast30DaysTotal": "Runs total (30d)",
     "notice": "Notice",
     "fetchedAt": "Fetched At"
   },
@@ -25,6 +30,11 @@
           "bookmarkCount",
           "actorReviewRating",
           "actorReviewCount",
+          "runsLast30DaysSucceeded",
+          "runsLast30DaysFailed",
+          "runsLast30DaysAborted",
+          "runsLast30DaysTimedOut",
+          "runsLast30DaysTotal",
           "url"
         ]
       },
@@ -57,6 +67,26 @@
           },
           "actorReviewCount": {
             "label": "Reviews",
+            "format": "text"
+          },
+          "runsLast30DaysSucceeded": {
+            "label": "Succeeded (30d)",
+            "format": "text"
+          },
+          "runsLast30DaysFailed": {
+            "label": "Failed (30d)",
+            "format": "text"
+          },
+          "runsLast30DaysAborted": {
+            "label": "Aborted (30d)",
+            "format": "text"
+          },
+          "runsLast30DaysTimedOut": {
+            "label": "Timed out (30d)",
+            "format": "text"
+          },
+          "runsLast30DaysTotal": {
+            "label": "Total runs (30d)",
             "format": "text"
           },
           "url": {

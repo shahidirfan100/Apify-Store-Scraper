@@ -1,6 +1,6 @@
 {
   "name": "apify-store-scraper",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Scrape actor listings and metadata from Apify Store.",
   "type": "module",
   "dependencies": {

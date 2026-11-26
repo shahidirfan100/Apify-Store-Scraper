@@ -3,9 +3,31 @@ import { Dataset } from 'crawlee';
 import { gotScraping } from 'got-scraping';
 
 const STORE_API_URL = 'https://api.apify.com/v2/store';
+const ACTOR_API_URL = 'https://api.apify.com/v2/acts';
 const PAGE_SIZE = 50;
+const STATS_CONCURRENCY = 3;
+const PUSH_BATCH_SIZE = 50;
+const EMPTY_PAGE_RETRIES = 3;
+const REQUEST_RETRIES = 3;
+const RETRY_DELAY_MS = 400;
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0';
+
+const sleep = (ms) => new Promise((resolve) => {
+    setTimeout(resolve, ms);
+});
+
+const REQUEST_OPTIONS = {
+    headers: {
+        Accept: 'application/json',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'User-Agent': USER_AGENT,
+        ...(process.env.APIFY_TOKEN ? { Authorization: `Bearer ${process.env.APIFY_TOKEN}` } : {}),
+    },
+    timeout: {
+        request: 30000,
+    },
+};
 
 const normalizeText = (value) => {
     if (typeof value !== 'string') return undefined;
@@ -201,6 +223,98 @@ const roundRating = (value) => {
     return Number(number.toFixed(2));
 };
 
+const fetchJson = async (url) => {
+    let lastError;
+
+    for (let attempt = 1; attempt <= REQUEST_RETRIES; attempt += 1) {
+        try {
+            const response = await gotScraping.get(url, REQUEST_OPTIONS);
+
+            if (response.statusCode >= 200 && response.statusCode < 300) {
+                return JSON.parse(response.body);
+            }
+
+            lastError = new Error(`HTTP ${response.statusCode}`);
+            if (response.statusCode !== 429 && response.statusCode < 500) break;
+        } catch (error) {
+            lastError = error;
+        }
+
+        if (attempt < REQUEST_RETRIES) await sleep(RETRY_DELAY_MS * attempt);
+    }
+
+    throw lastError;
+};
+
+const fetchActorStats = async (actorId) => {
+    const parsed = await fetchJson(`${ACTOR_API_URL}/${encodeURIComponent(actorId)}`);
+    return parsed?.data?.stats;
+};
+
+const applyActorStats = (item, stats) => {
+    const runs = stats.publicActorRunStats30Days;
+    const enriched = {
+        ...item,
+        stats: { ...item.stats, ...stats },
+    };
+
+    if (stats.bookmarkCount !== undefined) enriched.bookmarkCount = stats.bookmarkCount;
+    if (stats.actorReviewCount !== undefined) enriched.actorReviewCount = stats.actorReviewCount;
+    if (stats.actorReviewRating !== undefined) enriched.actorReviewRating = roundRating(stats.actorReviewRating);
+
+    // 30-day run counts are only exposed on the actor detail endpoint and exclude owner-started runs.
+    if (runs) {
+        enriched.runsLast30DaysSucceeded = toNumber(runs.SUCCEEDED);
+        enriched.runsLast30DaysFailed = toNumber(runs.FAILED);
+        enriched.runsLast30DaysAborted = toNumber(runs.ABORTED);
+        enriched.runsLast30DaysTimedOut = toNumber(runs['TIMED-OUT']);
+        enriched.runsLast30DaysTotal = toNumber(runs.TOTAL);
+    } else {
+        // The block is omitted when there are no public runs in the window.
+        enriched.runsLast30DaysSucceeded = 0;
+        enriched.runsLast30DaysFailed = 0;
+        enriched.runsLast30DaysAborted = 0;
+        enriched.runsLast30DaysTimedOut = 0;
+        enriched.runsLast30DaysTotal = 0;
+    }
+
+    return enriched;
+};
+
+const enrichWithActorStats = async (item) => {
+    if (!item?.id) return { item, error: null };
+
+    try {
+        let stats = await fetchActorStats(item.id);
+
+        // Public run counts occasionally lag behind totalRuns in the detail response.
+        if (stats && stats.totalRuns > 0 && !stats.publicActorRunStats30Days) {
+            await sleep(RETRY_DELAY_MS);
+            stats = await fetchActorStats(item.id);
+        }
+
+        return { item: stats ? applyActorStats(item, stats) : item, error: null };
+    } catch (error) {
+        return { item, error: error.message };
+    }
+};
+
+const mapWithConcurrency = async (items, limit, worker) => {
+    const results = new Array(items.length);
+    let nextIndex = 0;
+
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (nextIndex < items.length) {
+            const index = nextIndex;
+            nextIndex += 1;
+            results[index] = await worker(items[index]);
+        }
+    });
+
+    await Promise.all(runners);
+    return results;
+};
+
 const mapStoreItem = (item, queryMeta) => {
     const normalizedItem = {
         ...item,
@@ -256,12 +370,20 @@ async function main() {
     const wanted = normalizeInteger(results_wanted, 20, 1, 5000);
     const maxPages = normalizeInteger(max_pages, 10, 1, 1000);
 
+    log.info('Starting Apify Store scrape', {
+        target: effectiveFilters,
+        wanted,
+        maxPages,
+        sort: effectiveSort,
+    });
+
     let offset = 0;
     let page = 1;
     let totalAvailable = Number.POSITIVE_INFINITY;
     const collected = [];
     const requiresFullScan = effectiveSort !== 'MOST_RELEVANT';
     let processedPages = 0;
+    let emptyPageRetries = 0;
 
     while (page <= maxPages && offset < totalAvailable) {
         const apiUrl = buildStoreUrl({
@@ -272,30 +394,12 @@ async function main() {
 
         log.info(`Fetching page ${page}`, { apiUrl });
 
-        let body;
+        let parsed;
         try {
-            const response = await gotScraping.get(apiUrl, {
-                headers: {
-                    Accept: 'application/json',
-                    'Accept-Language': 'en-US,en;q=0.9',
-                    'User-Agent': USER_AGENT,
-                },
-                timeout: {
-                    request: 30000,
-                },
-            });
-            body = response.body;
+            parsed = await fetchJson(apiUrl);
         } catch (error) {
             log.error(`Request failed on page ${page}`, { error: error.message });
             throw error;
-        }
-
-        let parsed;
-        try {
-            parsed = JSON.parse(body);
-        } catch {
-            log.error(`Invalid JSON response on page ${page}`);
-            throw new Error(`Invalid JSON response on page ${page}`);
         }
 
         const items = Array.isArray(parsed?.data?.items) ? parsed.data.items : [];
@@ -305,9 +409,19 @@ async function main() {
         }
 
         if (!items.length) {
+            if (Number.isFinite(totalAvailable) && offset < totalAvailable && emptyPageRetries < EMPTY_PAGE_RETRIES) {
+                emptyPageRetries += 1;
+                const delayMs = RETRY_DELAY_MS * emptyPageRetries;
+                log.warning(`Store returned an empty page at offset ${offset}; retrying in ${delayMs}ms`);
+                await sleep(delayMs);
+                continue;
+            }
+
             log.info('No more items available. Stopping.');
             break;
         }
+
+        emptyPageRetries = 0;
 
         const mappedItems = items
             .map((item) => mapStoreItem(item, effectiveFilters))
@@ -320,11 +434,22 @@ async function main() {
             log.warning('Current page produced no valid records after cleaning.');
         }
 
-        collected.push(...filteredByDeveloper);
+        const pageItems = requiresFullScan
+            ? filteredByDeveloper
+            : filteredByDeveloper.slice(0, Math.max(0, wanted - collected.length));
+        const enrichedResults = await mapWithConcurrency(pageItems, STATS_CONCURRENCY, enrichWithActorStats);
+        const enrichedPage = enrichedResults.map((result) => result.item);
+        const statsFailures = enrichedResults.filter((result) => result.error);
+
+        if (statsFailures.length) {
+            log.warning(`Actor stats unavailable for ${statsFailures.length} items: ${statsFailures[0].error}`);
+        }
+
+        collected.push(...enrichedPage);
         offset += items.length;
         processedPages += 1;
 
-        log.info(`Collected ${filteredByDeveloper.length} items from current page`, {
+        log.info(`Collected ${enrichedPage.length} items from current page`, {
             page,
             collected: collected.length,
             wanted,
@@ -339,18 +464,26 @@ async function main() {
 
     const sorted = sortItems(collected, effectiveSort);
     const finalItems = sorted.slice(0, wanted);
+    let saved = 0;
 
     if (!finalItems.length) {
         log.warning('No matching records found for the selected filters.');
     } else {
-        await Dataset.pushData(finalItems);
+        for (let start = 0; start < finalItems.length; start += PUSH_BATCH_SIZE) {
+            const batch = finalItems.slice(start, start + PUSH_BATCH_SIZE);
+
+            await Dataset.pushData(batch);
+            saved += batch.length;
+            log.info(`Saved ${batch.length} items. Total: ${saved}/${finalItems.length}`);
+        }
     }
 
     log.info('Run completed', {
-        saved: finalItems.length,
+        saved,
         collected: collected.length,
         wanted,
         pagesProcessed: processedPages,
+        statsEnriched: finalItems.filter((item) => typeof item.runsLast30DaysTotal === 'number').length,
         sort: effectiveSort,
         pricingModel: effectivePricingModel || 'ANY',
         developers: effectiveDevelopers,
