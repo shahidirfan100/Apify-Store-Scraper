@@ -2,14 +2,29 @@ import { Actor, log } from 'apify';
 import { Dataset } from 'crawlee';
 import { gotScraping } from 'got-scraping';
 
+import {
+    normalizeCategory,
+    normalizeDevelopers,
+    normalizeInteger,
+    normalizePricingModel,
+    normalizeSort,
+    normalizeText,
+    parseFiltersFromUrl,
+    pruneEmpty,
+} from './normalize.js';
+
 const STORE_API_URL = 'https://api.apify.com/v2/store';
 const ACTOR_API_URL = 'https://api.apify.com/v2/acts';
 const PAGE_SIZE = 50;
-const STATS_CONCURRENCY = 3;
+const SEARCH_PAGE_SIZE = 100; // Keyword search returns a single ranked page of at most 100 items.
+const STATS_CONCURRENCY = 5;
 const PUSH_BATCH_SIZE = 50;
 const EMPTY_PAGE_RETRIES = 3;
 const REQUEST_RETRIES = 3;
 const RETRY_DELAY_MS = 400;
+
+// Matches the input schema `default`. A default profile must not narrow an explicit keyword or filter run.
+const DEFAULT_URL = 'https://apify.com/shahidirfan';
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0';
 
@@ -29,122 +44,6 @@ const REQUEST_OPTIONS = {
     },
 };
 
-const normalizeText = (value) => {
-    if (typeof value !== 'string') return undefined;
-    const trimmed = value.trim();
-    return trimmed.length ? trimmed : undefined;
-};
-
-const normalizeInteger = (value, fallback, min, max) => {
-    const number = Number(value);
-    if (!Number.isFinite(number)) return fallback;
-    const int = Math.trunc(number);
-    return Math.min(max, Math.max(min, int));
-};
-
-const normalizeCategory = (value) => {
-    const text = normalizeText(value);
-    if (!text) return undefined;
-    const normalized = text
-        .replace(/[^A-Za-z0-9\s_-]/g, '')
-        .replace(/[\s-]+/g, '_')
-        .toUpperCase();
-    if (normalized === 'ALL' || normalized === 'ANY' || normalized === 'ALL_CATEGORIES') return undefined;
-    return normalized;
-};
-
-const normalizePricingModel = (value) => {
-    const text = normalizeText(value);
-    if (!text) return 'ALL_PRICING_MODELS';
-    const normalized = text.replace(/[\s-]+/g, '_').toUpperCase();
-    if (normalized === 'ALL' || normalized === 'ANY' || normalized === 'ALL_PRICING_MODELS') return 'ALL_PRICING_MODELS';
-    if (normalized === 'PAY_PER_EVENT') return 'PAY_PER_EVENT';
-    if (normalized === 'PAY_PER_USAGE') return 'PAY_PER_USAGE';
-    if (normalized === 'RENTAL') return 'RENTAL';
-    return 'ALL_PRICING_MODELS';
-};
-
-const normalizeSort = (value) => {
-    const text = normalizeText(value);
-    if (!text) return 'MOST_RELEVANT';
-    const normalized = text.replace(/[\s-]+/g, '_').toUpperCase();
-    const valid = new Set(['MOST_RELEVANT', 'NEWEST', 'POPULAR', 'RECENTLY_UPDATED']);
-    if (normalized === 'POUPLAR') return 'POPULAR';
-    return valid.has(normalized) ? normalized : 'MOST_RELEVANT';
-};
-
-const normalizeDevelopers = (value) => {
-    const text = normalizeText(value);
-    if (!text) return 'ALL_DEVELOPERS';
-    const normalized = text.replace(/[\s-]+/g, '_').toUpperCase();
-    if (normalized === 'MAINTAINED_BY_APIFY') return 'MAINTAINED_BY_APIFY';
-    if (normalized === 'MAINTAINED_BY_COMMUNITY') return 'MAINTAINED_BY_COMMUNITY';
-    return 'ALL_DEVELOPERS';
-};
-
-const pruneEmpty = (value) => {
-    if (Array.isArray(value)) {
-        const cleaned = value
-            .map(pruneEmpty)
-            .filter((item) => item !== undefined);
-        return cleaned.length ? cleaned : undefined;
-    }
-
-    if (value && typeof value === 'object') {
-        const output = {};
-        for (const [key, nestedValue] of Object.entries(value)) {
-            const cleaned = pruneEmpty(nestedValue);
-            if (cleaned !== undefined) output[key] = cleaned;
-        }
-        return Object.keys(output).length ? output : undefined;
-    }
-
-    if (value === null || value === undefined) return undefined;
-    if (typeof value === 'string' && value.trim() === '') return undefined;
-    return value;
-};
-
-const parseFiltersFromUrl = (inputUrl) => {
-    const out = {};
-    const cleanedUrl = normalizeText(inputUrl);
-    if (!cleanedUrl) return out;
-
-    let urlObj;
-    try {
-        urlObj = new URL(cleanedUrl);
-    } catch {
-        return out;
-    }
-
-    if (urlObj.hostname === 'api.apify.com' && urlObj.pathname.startsWith('/v2/store')) {
-        out.username = normalizeText(urlObj.searchParams.get('username'));
-        out.keyword = normalizeText(urlObj.searchParams.get('search'));
-        out.category = normalizeCategory(urlObj.searchParams.get('category'));
-        out.pricingModel = normalizePricingModel(urlObj.searchParams.get('pricingModel'));
-        out.sort = normalizeSort(urlObj.searchParams.get('sort'));
-        return pruneEmpty(out) || {};
-    }
-
-    if (urlObj.hostname === 'apify.com') {
-        const parts = urlObj.pathname.split('/').filter(Boolean);
-        if (parts.length >= 1 && parts[0] !== 'store') out.username = normalizeText(parts[0]);
-        if (parts.length >= 2 && parts[0] !== 'store') {
-            out.keyword = normalizeText(parts[1]?.replace(/-/g, ' '));
-        }
-
-        const queryKeyword = normalizeText(urlObj.searchParams.get('search'));
-        const queryCategory = normalizeCategory(urlObj.searchParams.get('category'));
-        const queryPricingModel = normalizePricingModel(urlObj.searchParams.get('pricingModel'));
-        const querySort = normalizeSort(urlObj.searchParams.get('sort'));
-        if (queryKeyword) out.keyword = queryKeyword;
-        if (queryCategory) out.category = queryCategory;
-        if (queryPricingModel) out.pricingModel = queryPricingModel;
-        if (querySort) out.sort = querySort;
-    }
-
-    return pruneEmpty(out) || {};
-};
-
 const buildStoreUrl = ({ username, keyword, category, pricingModel, offset, limit }) => {
     const url = new URL(STORE_API_URL);
     url.searchParams.set('offset', String(offset));
@@ -152,16 +51,10 @@ const buildStoreUrl = ({ username, keyword, category, pricingModel, offset, limi
     if (username) url.searchParams.set('username', username);
     if (keyword) url.searchParams.set('search', keyword);
     if (category) url.searchParams.set('category', category);
-    if (pricingModel === 'PAY_PER_EVENT') url.searchParams.set('pricingModel', 'PAY_PER_EVENT');
+    if (pricingModel && pricingModel !== 'ALL_PRICING_MODELS') {
+        url.searchParams.set('pricingModel', pricingModel);
+    }
     return url.toString();
-};
-
-const applyPricingModelFilter = (items, pricingModel) => {
-    if (!pricingModel || pricingModel === 'ALL_PRICING_MODELS') return items;
-    return items.filter((item) => {
-        const model = String(item?.currentPricingInfo?.pricingModel || '').toUpperCase();
-        return model === pricingModel;
-    });
 };
 
 const applyDeveloperFilter = (items, developers) => {
@@ -194,10 +87,7 @@ const sortItems = (items, sort) => {
     const sorted = [...items];
     sorted.sort((a, b) => {
         if (sort === 'NEWEST') {
-            return compareDesc(
-                toTimestamp(a?.currentPricingInfo?.createdAt) || toTimestamp(a?.currentPricingInfo?.startedAt) || toTimestamp(a?.stats?.lastRunStartedAt),
-                toTimestamp(b?.currentPricingInfo?.createdAt) || toTimestamp(b?.currentPricingInfo?.startedAt) || toTimestamp(b?.stats?.lastRunStartedAt),
-            );
+            return compareDesc(toTimestamp(a?.createdAt), toTimestamp(b?.createdAt));
         }
 
         if (sort === 'POPULAR') {
@@ -205,10 +95,7 @@ const sortItems = (items, sort) => {
         }
 
         if (sort === 'RECENTLY_UPDATED') {
-            return compareDesc(
-                toTimestamp(a?.stats?.lastRunStartedAt) || toTimestamp(a?.currentPricingInfo?.startedAt),
-                toTimestamp(b?.stats?.lastRunStartedAt) || toTimestamp(b?.currentPricingInfo?.startedAt),
-            );
+            return compareDesc(toTimestamp(a?.modifiedAt), toTimestamp(b?.modifiedAt));
         }
 
         return 0;
@@ -246,18 +133,21 @@ const fetchJson = async (url) => {
     throw lastError;
 };
 
-const fetchActorStats = async (actorId) => {
+const fetchActorDetail = async (actorId) => {
     const parsed = await fetchJson(`${ACTOR_API_URL}/${encodeURIComponent(actorId)}`);
-    return parsed?.data?.stats;
+    return parsed?.data;
 };
 
-const applyActorStats = (item, stats) => {
+const applyActorDetail = (item, detail) => {
+    const stats = detail?.stats || {};
     const runs = stats.publicActorRunStats30Days;
     const enriched = {
         ...item,
         stats: { ...item.stats, ...stats },
     };
 
+    if (detail?.createdAt) enriched.createdAt = detail.createdAt;
+    if (detail?.modifiedAt) enriched.modifiedAt = detail.modifiedAt;
     if (stats.bookmarkCount !== undefined) enriched.bookmarkCount = stats.bookmarkCount;
     if (stats.actorReviewCount !== undefined) enriched.actorReviewCount = stats.actorReviewCount;
     if (stats.actorReviewRating !== undefined) enriched.actorReviewRating = roundRating(stats.actorReviewRating);
@@ -285,15 +175,15 @@ const enrichWithActorStats = async (item) => {
     if (!item?.id) return { item, error: null };
 
     try {
-        let stats = await fetchActorStats(item.id);
+        let detail = await fetchActorDetail(item.id);
 
         // Public run counts occasionally lag behind totalRuns in the detail response.
-        if (stats && stats.totalRuns > 0 && !stats.publicActorRunStats30Days) {
+        if (detail?.stats?.totalRuns > 0 && !detail.stats.publicActorRunStats30Days) {
             await sleep(RETRY_DELAY_MS);
-            stats = await fetchActorStats(item.id);
+            detail = await fetchActorDetail(item.id);
         }
 
-        return { item: stats ? applyActorStats(item, stats) : item, error: null };
+        return { item: detail?.stats ? applyActorDetail(item, detail) : item, error: null };
     } catch (error) {
         return { item, error: error.message };
     }
@@ -350,25 +240,38 @@ async function main() {
     } = runtimeInput;
 
     const keywordSearch = normalizeText(keyword);
-    const parsedFromUrl = keywordSearch ? {} : parseFiltersFromUrl(url);
+    const categoryFilter = normalizeCategory(category);
+    const pricingFilter = normalizePricingModel(pricingModel);
+    const developerFilter = normalizeDevelopers(developers);
+    const hasExplicitFilter = Boolean(
+        keywordSearch
+        || categoryFilter
+        || pricingFilter !== 'ALL_PRICING_MODELS'
+        || developerFilter !== 'ALL_DEVELOPERS',
+    );
 
-    const effectiveDevelopers = normalizeDevelopers(developers);
-    const effectiveSort = normalizeSort(sort) || parsedFromUrl.sort || 'MOST_RELEVANT';
-    const effectivePricingModel = normalizePricingModel(pricingModel) || parsedFromUrl.pricingModel || 'ALL_PRICING_MODELS';
+    // The prefilled profile URL is only a fallback target. An explicit keyword or filter must not inherit
+    // the owner filter, otherwise "category: AI" would silently mean "AI actors of the default profile".
+    const urlText = normalizeText(url);
+    const targetUrl = (!urlText || urlText === DEFAULT_URL) && hasExplicitFilter ? undefined : urlText || DEFAULT_URL;
+    const parsedFromUrl = keywordSearch ? {} : parseFiltersFromUrl(targetUrl);
 
     const effectiveFilters = pruneEmpty({
-        username: parsedFromUrl.username,
+        username: developerFilter === 'MAINTAINED_BY_APIFY' ? 'apify' : parsedFromUrl.username,
         keyword: keywordSearch || parsedFromUrl.keyword,
-        category: normalizeCategory(category) || parsedFromUrl.category,
-        pricingModel: effectivePricingModel === 'ALL_PRICING_MODELS' ? undefined : effectivePricingModel,
+        category: categoryFilter || parsedFromUrl.category,
+        pricingModel: pricingFilter === 'ALL_PRICING_MODELS' ? undefined : pricingFilter,
     }) || {};
 
-    if (!effectiveFilters.username && !effectiveFilters.keyword && !effectiveFilters.category && !effectiveFilters.pricingModel && effectiveDevelopers === 'ALL_DEVELOPERS') {
+    if (!Object.keys(effectiveFilters).length && developerFilter === 'ALL_DEVELOPERS') {
         throw new Error('Please provide at least one filter: url, keyword, category, pricingModel, or developers.');
     }
 
     const wanted = normalizeInteger(results_wanted, 20, 1, 5000);
     const maxPages = normalizeInteger(max_pages, 10, 1, 1000);
+    const pageSize = effectiveFilters.keyword ? SEARCH_PAGE_SIZE : PAGE_SIZE;
+    const effectiveSort = normalizeSort(sort);
+    const requiresFullScan = effectiveSort !== 'MOST_RELEVANT';
 
     log.info('Starting Apify Store scrape', {
         target: effectiveFilters,
@@ -380,16 +283,24 @@ async function main() {
     let offset = 0;
     let page = 1;
     let totalAvailable = Number.POSITIVE_INFINITY;
-    const collected = [];
-    const requiresFullScan = effectiveSort !== 'MOST_RELEVANT';
     let processedPages = 0;
     let emptyPageRetries = 0;
+    let saved = 0;
+    const collected = [];
+
+    const pushItems = async (batch) => {
+        if (!batch.length) return;
+
+        await Dataset.pushData(batch);
+        saved += batch.length;
+        log.info(`Saved ${batch.length} items. Total: ${saved}`);
+    };
 
     while (page <= maxPages && offset < totalAvailable) {
         const apiUrl = buildStoreUrl({
             ...effectiveFilters,
             offset,
-            limit: PAGE_SIZE,
+            limit: pageSize,
         });
 
         log.info(`Fetching page ${page}`, { apiUrl });
@@ -427,16 +338,15 @@ async function main() {
             .map((item) => mapStoreItem(item, effectiveFilters))
             .filter(Boolean);
 
-        const filteredByPricing = applyPricingModelFilter(mappedItems, effectivePricingModel);
-        const filteredByDeveloper = applyDeveloperFilter(filteredByPricing, effectiveDevelopers);
+        const filteredItems = applyDeveloperFilter(mappedItems, developerFilter);
 
         if (!mappedItems.length) {
             log.warning('Current page produced no valid records after cleaning.');
         }
 
         const pageItems = requiresFullScan
-            ? filteredByDeveloper
-            : filteredByDeveloper.slice(0, Math.max(0, wanted - collected.length));
+            ? filteredItems
+            : filteredItems.slice(0, Math.max(0, wanted - collected.length));
         const enrichedResults = await mapWithConcurrency(pageItems, STATS_CONCURRENCY, enrichWithActorStats);
         const enrichedPage = enrichedResults.map((result) => result.item);
         const statsFailures = enrichedResults.filter((result) => result.error);
@@ -457,36 +367,34 @@ async function main() {
             totalAvailable,
         });
 
-        if (items.length === 0) break;
+        // Relevance order is final per page, so save it immediately; other sorts need the full scan first.
+        if (!requiresFullScan) await pushItems(enrichedPage);
+
         if (!requiresFullScan && collected.length >= wanted) break;
         page++;
     }
 
-    const sorted = sortItems(collected, effectiveSort);
-    const finalItems = sorted.slice(0, wanted);
-    let saved = 0;
+    if (requiresFullScan) {
+        const finalItems = sortItems(collected, effectiveSort).slice(0, wanted);
 
-    if (!finalItems.length) {
-        log.warning('No matching records found for the selected filters.');
-    } else {
         for (let start = 0; start < finalItems.length; start += PUSH_BATCH_SIZE) {
-            const batch = finalItems.slice(start, start + PUSH_BATCH_SIZE);
-
-            await Dataset.pushData(batch);
-            saved += batch.length;
-            log.info(`Saved ${batch.length} items. Total: ${saved}/${finalItems.length}`);
+            await pushItems(finalItems.slice(start, start + PUSH_BATCH_SIZE));
         }
+    }
+
+    if (!saved) {
+        log.warning('No matching records found for the selected filters.');
+    } else if (saved < wanted) {
+        log.warning(`Collected ${saved} of ${wanted} requested items; no more matching listings were available within the page and search limits.`);
     }
 
     log.info('Run completed', {
         saved,
-        collected: collected.length,
         wanted,
         pagesProcessed: processedPages,
-        statsEnriched: finalItems.filter((item) => typeof item.runsLast30DaysTotal === 'number').length,
         sort: effectiveSort,
-        pricingModel: effectivePricingModel || 'ANY',
-        developers: effectiveDevelopers,
+        target: effectiveFilters,
+        developers: developerFilter,
     });
 }
 

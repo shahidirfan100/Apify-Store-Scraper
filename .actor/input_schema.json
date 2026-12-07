@@ -7,7 +7,7 @@
     "url": {
       "title": "URL",
       "type": "string",
-      "description": "Apify profile URL or API store URL. Example: https://apify.com/shahidirfan. A non-empty keyword takes precedence over this URL.",
+      "description": "Apify profile URL or Store URL with optional search/category query. Used as the target when no keyword, category, pricing model, or developer filter is set. Example: https://apify.com/shahidirfan. A non-empty keyword takes precedence over this URL.",
       "editor": "textfield",
       "prefill": "https://apify.com/shahidirfan",
       "default": "https://apify.com/shahidirfan"
@@ -15,7 +15,7 @@
     "keyword": {
       "title": "Keyword",
       "type": "string",
-      "description": "Search keyword for actor listings. When provided with a URL, the keyword search takes precedence and URL filters are ignored.",
+      "description": "Search keyword for actor listings. The Store returns one ranked page of at most 100 results for a keyword. When provided with a URL, the keyword search takes precedence and URL filters are ignored.",
       "editor": "textfield"
     },
     "category": {
@@ -48,12 +48,12 @@
     "sort": {
       "title": "Sort",
       "type": "string",
-      "description": "Sort collected results.",
+      "description": "Sort collected results. Non-default sorts scan up to `max_pages` listings and then order that sample.",
       "editor": "select",
       "enum": [
         "Most Relevant",
         "Newest",
-        "Pouplar",
+        "Popular",
         "Recently updated"
       ],
       "default": "Most Relevant"
@@ -66,15 +66,14 @@
       "enum": [
         "All pricing models",
         "Pay per event",
-        "Pay per Usage",
-        "Rental"
+        "Free"
       ],
       "default": "All pricing models"
     },
     "developers": {
       "title": "Developers",
       "type": "string",
-      "description": "Developer maintenance group.",
+      "description": "Developer maintenance group. Community runs exclude Apify-maintained actors from the scanned pages.",
       "editor": "select",
       "enum": [
         "All developers",
@@ -88,14 +87,16 @@
       "type": "integer",
       "description": "Maximum number of results to collect.",
       "minimum": 1,
+      "maximum": 5000,
       "default": 20,
       "editor": "number"
     },
     "max_pages": {
       "title": "Max pages",
       "type": "integer",
-      "description": "Safety cap for pagination.",
+      "description": "Safety cap for pagination. Each page holds 50 listings (100 for a keyword search).",
       "minimum": 1,
+      "maximum": 1000,
       "default": 10,
       "editor": "number"
     }

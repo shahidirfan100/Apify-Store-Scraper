@@ -33,6 +33,8 @@ Each dataset item can include the actor name, owner, listing URL, description, c
 | `runsLast30DaysTotal` | Number | Total runs in the last 30 days. |
 | `stats` | Object | Full actor statistics, including 30-day run counts and usage totals. |
 | `currentPricingInfo` | Object | Pricing and plan metadata when available. |
+| `createdAt` | String | ISO timestamp when the actor listing was created. |
+| `modifiedAt` | String | ISO timestamp of the last listing update. |
 | `query` | Object | Effective filters used for the run. |
 | `fetchedAt` | String | ISO timestamp when the item was collected. |
 
@@ -46,20 +48,22 @@ Each dataset item can include the actor name, owner, listing URL, description, c
 
 The simplest run uses the default Shahid Irfan profile URL. For broader marketplace research, combine a keyword with a category, pricing model, or developer filter.
 
-When both `url` and `keyword` are submitted, the keyword search takes precedence and URL-derived filters are ignored. This lets a keyword run work with the default profile URL still present in the Console form.
+When both `url` and `keyword` are submitted, the keyword search takes precedence and URL-derived filters are ignored. The prefilled default profile URL also stops applying when you select a category, pricing model, or developer filter, so a filter run searches the whole Store. A URL you type yourself is always combined with the other filters.
+
+Keyword search is ranked by the Store and returns at most 100 results, so `results_wanted` above 100 and `max_pages` above 1 do not add more keyword results.
 
 ## Input Parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `url` | String | No | `"https://apify.com/shahidirfan"` | Apify profile URL or Store URL used as a starting context. |
-| `keyword` | String | No | `""` | Search term applied to actor listings. |
+| `url` | String | No | `"https://apify.com/shahidirfan"` | Apify profile or Store URL. Used when no keyword, category, pricing model, or developer filter is set. |
+| `keyword` | String | No | `""` | Search term applied to actor listings. Returns at most 100 ranked results. |
 | `category` | String | No | `"All categories"` | Category filter, such as `Jobs`, `AI`, `E-commerce`, or `Developer tools`. |
-| `sort` | String | No | `"Most Relevant"` | Result order: `Most Relevant`, `Newest`, `Pouplar`, or `Recently updated`. |
-| `pricingModel` | String | No | `"All pricing models"` | Pricing filter: `Pay per event`, `Pay per Usage`, or `Rental`. |
+| `sort` | String | No | `"Most Relevant"` | Result order: `Most Relevant`, `Newest`, `Popular`, or `Recently updated`. |
+| `pricingModel` | String | No | `"All pricing models"` | Pricing filter: `Pay per event` or `Free`. |
 | `developers` | String | No | `"All developers"` | Developer group: `Maintained by Apify` or `Maintained by Community`. |
-| `results_wanted` | Integer | No | `20` | Maximum number of dataset items to save. |
-| `max_pages` | Integer | No | `10` | Maximum number of Store pages to process. |
+| `results_wanted` | Integer | No | `20` | Maximum number of dataset items to save (1-5000). |
+| `max_pages` | Integer | No | `10` | Maximum number of Store pages to process (1-1000). |
 
 ## Usage Examples
 
@@ -139,9 +143,10 @@ Collect recently updated job-related listings and limit the dataset to 50 record
 ## Tips for Best Results
 
 - Use a complete Apify profile or Store URL when you want results from a specific creator or marketplace context.
+- The default profile URL applies only when no other filter is set. To combine a profile with a filter, use an API Store URL such as `https://api.apify.com/v2/store?username=shahidirfan`.
 - Start with `results_wanted: 20` to confirm the filters and output shape before larger runs.
 - Combine `keyword` and `category` to reduce unrelated listings.
-- Use `Newest` or `Recently updated` when monitoring changes over time.
+- Use `Newest` or `Recently updated` when monitoring changes over time. These sort the listings collected within `max_pages`, not the entire Store.
 - Increase `max_pages` when the selected filters match more listings than the first page contains.
 - Expect some fields to be empty when an actor listing does not publish that information.
 - 30-day run counts are collected for each saved actor with one extra request per actor. They cover public Actors only and exclude runs started by the owner.
@@ -168,7 +173,7 @@ Yes. Provide a `keyword`, `category`, pricing model, or developer filter to sear
 
 ### How are results sorted?
 
-Results can be returned by relevance, newest listings, popularity based on bookmarks, or recent activity when the selected sort option is available.
+Results can be returned by relevance, listing creation date, popularity based on bookmarks, or last listing update. Sorting by anything other than relevance is applied to the listings collected within `max_pages`.
 
 ### What do the 30-day run statistics mean?
 
